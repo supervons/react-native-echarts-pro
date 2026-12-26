@@ -5,6 +5,35 @@ import getMapData from "./map/getMapData";
 const displayScale = Dimensions.get("window").scale / Dimensions.get("screen").scale;
 let worldMapMessage;
 
+// A snapshot owns its WebView, so the platform override cannot affect live
+// charts. Track the images ZRender actually requests, including rich labels.
+const snapshotLoader = String.raw`
+      echarts.setPlatformAPI({
+        loadImage(src, onload, onerror) {
+          const image = new Image();
+          pendingImages.add(image);
+          image.crossOrigin = "anonymous";
+          image.onload = event => {
+            // ZRender dirties the affected elements here. Wait for the next
+            // paint before exporting, even if an earlier "finished" fired.
+            onload.call(image, event);
+            pendingImages.delete(image);
+            scheduleFallback();
+          };
+          image.onerror = event => {
+            pendingImages.delete(image);
+            if (waitingForRender) {
+              waitingForRender = false;
+              clearTimeout(snapshotTimer);
+              reportError(new Error("Chart snapshot image failed to load"));
+            }
+            onerror.call(image, event);
+          };
+          image.src = src;
+          return image;
+        }
+      });`;
+
 // Sent once per WebView, immediately before its first map option.
 export function getMapMessage(option, customMapData) {
   const map = getMapData(option, customMapData);
@@ -32,6 +61,7 @@ export default function renderChart(props) {
     const target = ${Platform.OS === "ios" ? "window" : "document"};
     const parseStrings = ${!!props.enableParseStringFunction};
     const snapshot = ${props.renderMode === "image"};
+    const pendingImages = snapshot ? new Set() : null;
     const renderEvent = snapshot ? "finished" : "rendered";
     let myChart, formatterVariable, snapshotTimer;
     let hasOption = false;
@@ -54,27 +84,35 @@ export default function renderChart(props) {
     function revive(key, value) {
       if (typeof value !== "string") return value;
       if (value.startsWith("_RnText_")) return value.slice(8);
-      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) {
-        return new Date(value);
-      }
+      if (value.startsWith("_RnDate_")) return new Date(value.slice(8));
       if (value.startsWith("_PxEgEr_/")) {
         const end = value.lastIndexOf("/");
         return new RegExp(value.slice(9, end), value.slice(end + 1));
       }
       const tagged = value.startsWith("_NuFrRa_");
-      if (!tagged && !parseStrings) return value;
-      const source = tagged ? value.slice(8) : value.trim().replace(/;$/, "");
-      if (!tagged && !/^(?:async\s+)?(?:function\b\s*[\w$]*\s*\(|(?:\([\s\S]*?\)|[\w$]+)\s*=>)/.test(source)) {
+      if (!tagged && (!parseStrings || key === "text" || key === "subtext" || key === "name")) {
         return value;
       }
-      return new Function("formatterVariable", "myChart", "echarts", "tooltipEvent",
-        "return (" + source + "\n);"
-      )(formatterVariable, myChart, echarts, window.tooltipEvent);
+      const source = tagged ? value.slice(8) : value.trim().replace(/;$/, "");
+      if (!tagged && !/^(?:async\s+)?(?:function\b\s*[\w$]*\s*\(|(?:\([\s\S]*?\)|[a-zA-Z_$][\w$]*)\s*=>)/.test(source)) {
+        return value;
+      }
+      let create;
+      try {
+        create = new Function("formatterVariable", "myChart", "echarts", "tooltipEvent",
+          "return (" + source + "\n);"
+        );
+      } catch (error) {
+        // A label can resemble a callback. Only actual functions must compile.
+        if (!tagged && error instanceof SyntaxError) return value;
+        throw error;
+      }
+      return create(formatterVariable, myChart, echarts, window.tooltipEvent);
     }
 
     function parse(json) {
       // Avoid a JS callback on every data point in ordinary numeric series.
-      if (!parseStrings && !/_NuFrRa_|_PxEgEr_|_RnText_|"\d{4}-\d{2}-\d{2}T/.test(json)) {
+      if (!parseStrings && !/_(?:NuFrRa|PxEgEr|RnText|RnDate)_/.test(json)) {
         return JSON.parse(json);
       }
       return JSON.parse(json, revive);
@@ -94,11 +132,19 @@ export default function renderChart(props) {
 
     function onRendered() {
       // ZRender can flush a blank frame while the initial message is in flight.
-      if (!hasOption || !waitingForRender) return;
+      if (!hasOption || !waitingForRender || (snapshot && pendingImages.size)) return;
       waitingForRender = false;
       if (snapshotTimer) clearTimeout(snapshotTimer);
       myChart.off(renderEvent, onRendered);
       post({ type: "rendered" });
+    }
+
+    // Endless animations may never finish. Give the last loaded image time
+    // to repaint before allowing the fallback to capture the current frame.
+    function scheduleFallback() {
+      if (!waitingForRender || pendingImages.size) return;
+      clearTimeout(snapshotTimer);
+      snapshotTimer = setTimeout(onRendered, 1000);
     }
 
     function onMessage(event) {
@@ -114,10 +160,7 @@ export default function renderChart(props) {
           case "setOption":
             hasOption = true;
             myChart.setOption(message.option, message.optionSetting);
-            // Some extensions animate indefinitely and never emit "finished".
-            if (snapshot && waitingForRender && !snapshotTimer) {
-              snapshotTimer = setTimeout(onRendered, 1000);
-            }
+            if (snapshot) scheduleFallback();
             break;
           case "dispatchAction": {
             const actions = message.action;
@@ -141,7 +184,12 @@ export default function renderChart(props) {
     }
 
     function dispose() {
+      waitingForRender = false;
       if (snapshotTimer) clearTimeout(snapshotTimer);
+      if (snapshot) {
+        for (const image of pendingImages) image.onload = image.onerror = null;
+        pendingImages.clear();
+      }
       target.removeEventListener("message", onMessage);
       window.removeEventListener("pagehide", dispose);
       if (myChart) myChart.dispose();
@@ -150,6 +198,7 @@ export default function renderChart(props) {
     try {
       const container = document.getElementById("main");
       Object.assign(container.style, ${JSON.stringify(style)});
+      ${props.renderMode === "image" ? snapshotLoader : ""}
       myChart = echarts.init(container, ${JSON.stringify(props.themeName || null)}, {
         renderer: "${renderer}"
       });

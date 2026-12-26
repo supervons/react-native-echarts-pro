@@ -1,9 +1,13 @@
 // Serialize functions explicitly so ordinary strings beginning with "function"
 // stay data unless the caller opted into parsing string functions.
 export function stringIfy(obj) {
-  return JSON.stringify(obj, (key, value) => {
-    if (typeof value === "string" && /^_(?:NuFrRa|PxEgEr|RnText)_/.test(value)) {
-      return "_RnText_" + value;
+  return JSON.stringify(obj, function (key, value) {
+    if (typeof value === "string") {
+      // Date.toJSON runs before the replacer. Check the original value rather
+      // than guessing from the text, since ISO strings can be category names.
+      if (this[key] instanceof Date) return "_RnDate_" + value;
+      if (/^_(?:NuFrRa|PxEgEr|RnText|RnDate)_/.test(value)) return "_RnText_" + value;
+      return value;
     }
     if (typeof value === "function") {
       // Expand object method shorthand without changing async arrows.

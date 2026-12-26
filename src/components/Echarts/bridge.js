@@ -1,12 +1,12 @@
 import { stringIfy } from "../../util/toString";
 import { getMapMessage } from "./renderChart";
 
-// One bridge per WebView. Hold raw options until the page is listening so
-// rapid prop updates during startup only serialize the most recent data.
+// Keep startup updates as raw props. Each command records the last props it
+// should observe, so only adjacent prop changes can be coalesced.
 export default function createBridge(postMessage) {
   let ready = false;
-  let option;
-  let customMapData;
+  let latest;
+  let activeMapData;
   let mapRegistered = false;
   let updateTimer;
   let nextId = 0;
@@ -15,7 +15,7 @@ export default function createBridge(postMessage) {
 
   function send(message) {
     if (message.type === "setOption" && !mapRegistered) {
-      const map = getMapMessage(message.option, customMapData);
+      const map = getMapMessage(message.option, activeMapData);
       if (map) {
         postMessage(map);
         mapRegistered = true;
@@ -24,15 +24,17 @@ export default function createBridge(postMessage) {
     postMessage(stringIfy(message));
   }
 
-  function flushOption() {
+  function flushOption(props = latest) {
     clearTimeout(updateTimer);
     updateTimer = undefined;
-    send({ type: "setOption", option });
+    if (activeMapData !== props.customMapData) mapRegistered = false;
+    activeMapData = props.customMapData;
+    send({ type: "setOption", option: props.option });
   }
 
   function command(message) {
     if (!ready) {
-      commands.push(message);
+      commands.push({ message, props: latest });
       return;
     }
     // An action or query must observe all previous prop changes.
@@ -44,7 +46,7 @@ export default function createBridge(postMessage) {
     const request = requests.get(requestId);
     if (!request) return;
     if (!ready) {
-      const index = commands.findIndex((item) => item.requestId === requestId);
+      const index = commands.findIndex(({ message }) => message.requestId === requestId);
       if (index !== -1) commands.splice(index, 1);
     }
     requests.delete(requestId);
@@ -55,6 +57,7 @@ export default function createBridge(postMessage) {
 
   function reset() {
     ready = false;
+    activeMapData = undefined;
     mapRegistered = false;
     clearTimeout(updateTimer);
     updateTimer = undefined;
@@ -65,10 +68,8 @@ export default function createBridge(postMessage) {
   }
 
   return {
-    sync(nextOption, nextMap, interval) {
-      if (customMapData !== nextMap) mapRegistered = false;
-      option = nextOption;
-      customMapData = nextMap;
+    sync(option, customMapData, interval) {
+      latest = { option, customMapData };
       if (!ready) return;
       if (!(interval > 0)) flushOption();
       else if (updateTimer == null) updateTimer = setTimeout(flushOption, interval);
@@ -76,10 +77,14 @@ export default function createBridge(postMessage) {
     start() {
       if (ready) return;
       ready = true;
-      flushOption();
-      for (const message of commands.splice(0)) {
-        if (!message.requestId || requests.has(message.requestId)) send(message);
+      let applied;
+      for (const { message, props } of commands.splice(0)) {
+        if (message.requestId && !requests.has(message.requestId)) continue;
+        if (props !== applied) flushOption(props);
+        applied = props;
+        send(message);
       }
+      if (latest !== applied) flushOption();
     },
     reload() {
       // The initial load event can arrive after the parent queued commands.

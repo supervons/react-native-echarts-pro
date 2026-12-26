@@ -5,10 +5,8 @@ const load = require("./load.cjs");
 
 for (const os of ["ios", "android"]) {
   const { renderChart, stringIfy } = load(os);
-  test(`${os} WebView routes commands without refreshing the chart`, async () => {
-    const emitted = [],
-      options = [],
-      actions = [];
+  function boot(chart, props) {
+    const emitted = [];
     const target = new EventTarget();
     const window = os === "ios" ? target : new EventTarget();
     const document = os === "android" ? target : new EventTarget();
@@ -20,6 +18,13 @@ for (const os of ["ios", "android"]) {
           data: stringIfy(message),
         })
       );
+    const echarts = { init: () => chart };
+    vm.runInNewContext(renderChart(props), { window, document, echarts });
+    return { emitted, window, send };
+  }
+
+  test(`${os} WebView routes commands without refreshing the chart`, async () => {
+    const options = [], actions = [];
     const listeners = {};
     let disposed = false;
     const chart = {
@@ -36,9 +41,7 @@ for (const os of ["ios", "android"]) {
         disposed = true;
       },
     };
-    const echarts = { init: () => chart };
-    const script = renderChart({ formatterVariable: { unit: "件" } });
-    vm.runInNewContext(script, { window, document, echarts });
+    const { window, emitted, send } = boot(chart, { formatterVariable: { unit: "件" } });
     listeners.rendered();
     assert.deepEqual(emitted, [{ type: "ready" }]);
     send({
@@ -86,6 +89,57 @@ for (const os of ["ios", "android"]) {
     send({ type: "setOption", option: {} });
     assert.equal(options.length, 1);
     assert.equal(disposed, true);
+  });
+
+  test(`${os} keeps ISO categories as strings and restores tagged dates`, () => {
+    const stamp = "2026-12-26T00:00:00Z";
+    const data = [];
+    const { send } = boot(
+      { on() {}, setOption: (value) => data.push(value) },
+      { formatterVariable: { stamp } }
+    );
+    const option = {
+      xAxis: { type: "category", data: [stamp] },
+      series: [{ type: "line", data: [[stamp, 1]] }],
+    };
+    send({ type: "setOption", option });
+    send({ type: "setOption", option: {
+      ...option,
+      date: new Date(stamp),
+      literal: "_RnDate_" + stamp,
+      tooltip: { formatter: () => formatterVariable.stamp.slice(0, 10) },
+    } });
+    assert.equal(data.length, 2);
+    for (const value of data) {
+      assert.equal(value.xAxis.data[0], stamp);
+      assert.equal(value.series[0].data[0][0], stamp);
+    }
+    assert.equal(data[1].date.getTime(), Date.parse(stamp));
+    assert.equal(data[1].literal, "_RnDate_" + stamp);
+    assert.equal(data[1].tooltip.formatter(), "2026-12-26");
+  });
+
+  test(`${os} string formatters leave ordinary labels intact`, () => {
+    let received;
+    const { send, emitted } = boot(
+      { on() {}, setOption: (option) => { received = option; } },
+      { enableParseStringFunction: true }
+    );
+    send({
+      type: "setOption",
+      option: {
+        title: { text: "2025 => 2026", subtext: "start => end" },
+        xAxis: { data: ["2025 => 2026", "(Q1) => Q2 results"] },
+        tooltip: { formatter: "value => value + 1" },
+        label: { formatter: "function (v) { return v + '件'; }" },
+      },
+    });
+    assert.deepEqual(emitted, [{ type: "ready" }]);
+    assert.equal(received.title.text, "2025 => 2026");
+    assert.equal(received.title.subtext, "start => end");
+    assert.deepEqual(Array.from(received.xAxis.data), ["2025 => 2026", "(Q1) => Q2 results"]);
+    assert.equal(received.tooltip.formatter(1), 2);
+    assert.equal(received.label.formatter(2), "2件");
   });
 }
 

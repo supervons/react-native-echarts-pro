@@ -66,8 +66,8 @@ function Report({ charts }) {
 ```
 
 - SVG 每帧最多生成一张新预览，单张复杂图仍会占用 JS 线程。预览支持 JS 函数和 ECharts 模板，不执行 WebView 扩展或字符串函数。依赖浏览器环境的图表可用 `image`。
-- PNG 同时最多有两个截图任务。截图等待 ECharts 的 `finished` 事件，持续动画等情况会在 1 秒后尝试截取当前画面。SVG 和 PNG 各自最多缓存 32 项，超出大小限制的结果仅显示。缓存按对象引用和尺寸区分，请复用未变化的 `option` 和配置对象，数据变化时传入新对象。
-- 交互模式可设 `updateInterval={100}` 合并 100ms 内的 `option` 属性更新，默认值为 0。首次就绪时只发送最新配置。需要局部更新时，给初始系列指定相同的 `id`，再调用 `ref.current?.setNewOption({ series: [{ id: "sales", data }] }, { lazyUpdate: true })`。命令按顺序执行，不会合并。
+- PNG 同时最多有两个截图任务。截图会等待 ECharts 加载图片并重绘。图片就绪后，若动画持续 1 秒仍未触发 `finished`，则截取当前画面。跨域图片需允许匿名 CORS 请求。图片加载失败或截图超时会触发 `onChartError`，不缓存失败结果。SVG 和 PNG 各自最多缓存 32 项，超出大小限制的结果仅显示。缓存按对象引用和尺寸区分，请复用未变化的 `option` 和配置对象，数据变化时传入新对象。
+- 交互模式可设 `updateInterval={100}` 合并 100ms 内的 `option` 属性更新，默认值为 0。WebView 就绪前只合并相邻的属性更新，保留更新与命令的先后顺序。需要局部更新时，给初始系列指定相同的 `id`，再调用 `ref.current?.setNewOption({ series: [{ id: "sales", data }] }, { lazyUpdate: true })`。命令按顺序执行，不会合并。
 - 只有交互 WebView 挂载时 `ref.current` 才可用。静态模式通过 `option` 更新。图表加载、绘制或截图失败可通过 `onChartError` 处理。`getInstance` 查询失败、图表卸载或超过 10 秒无响应时 Promise 会被拒绝。
 
 ## 详细文档

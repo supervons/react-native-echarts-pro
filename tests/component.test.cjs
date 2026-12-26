@@ -74,6 +74,44 @@ test("bootstrap is independent of data, sends latest props once, queues patches 
   assert.deepEqual(chart.sent[3].option, latest);
 });
 
+test("a startup patch cannot overwrite props that arrived after it", () => {
+  for (const slow of [false, true]) {
+    const chart = mount({ option: option("first") });
+    if (!slow) chart.receive({ type: "ready" });
+    chart.ref.current.setNewOption(option("middle"));
+    chart.update({ option: option("latest") });
+    if (slow) chart.receive({ type: "ready" });
+    assert.deepEqual(
+      chart.sent.map((m) => m.option.title.text),
+      ["first", "middle", "latest"]
+    );
+  }
+});
+
+test("startup commands observe their own options and maps, reload uses only latest props", async () => {
+  const first = { type: "FeatureCollection", features: [], name: "first" };
+  const last = { ...first, name: "last" };
+  const chart = mount({ option: option("a"), customMapData: first });
+  const query = chart.ref.current.getInstance("getOption");
+  chart.ref.current.dispatchAction({ type: "highlight" });
+  chart.update({ option: { toJSON: () => assert.fail("superseded option serialized") } });
+  chart.update({ option: option("b"), customMapData: last });
+  assert.equal(chart.sent.length, 0);
+  chart.receive({ type: "ready" });
+  assert.deepEqual(chart.sent, [
+    { type: "registerMap", map: first },
+    { type: "setOption", option: option("a") },
+    { type: "getInstance", functionName: "getOption", requestId: 1 },
+    { type: "dispatchAction", action: { type: "highlight" } },
+    { type: "registerMap", map: last },
+    { type: "setOption", option: option("b") },
+  ]);
+  chart.find("WebView").onLoadStart({});
+  await assert.rejects(query, /unloaded/);
+  chart.receive({ type: "ready" });
+  assert.deepEqual(chart.sent.slice(6), chart.sent.slice(4, 6));
+});
+
 test("optional update interval coalesces changes before serialization", async () => {
   let serialized = 0;
   const chart = mount({ option: option("start"), updateInterval: 15 });
@@ -199,6 +237,27 @@ test("PNG captures are bounded and cached, and release the temporary WebView", a
   b.update({ active: false });
   cached.update({ option: option("new") });
   assert.ok(cached.find("WebView"));
+});
+
+test("changing interactive events cannot interrupt an in-flight PNG capture", async () => {
+  const errors = [];
+  const chart = mount({
+    renderMode: "image",
+    option: option("events"),
+    onChartError: (error) => errors.push(error),
+  });
+  chart.receive({ type: "ready" });
+  chart.receive({ type: "rendered" });
+  const request = chart.sent.at(-1);
+  assert.equal(request.functionName, "getDataURL");
+  await act(async () => chart.update({ eventActions: { rendered() {} } }));
+  assert.deepEqual(errors, []);
+  const uri = "data:image/png;base64,cG5n";
+  await act(async () =>
+    chart.receive({ type: "getInstance", requestId: request.requestId, value: uri })
+  );
+  assert.equal(chart.find("Image").source.uri, uri);
+  assert.equal(chart.find("WebView"), undefined);
 });
 
 test("snapshot cache evicts by recency and size", () => {

@@ -63,12 +63,14 @@ export default function ImageChart(props) {
   }, [uri]);
 
   async function capture() {
+    const source = chart.current;
+    if (!active.current || !source) return;
     try {
-      const result = await chart.current.getInstance("getDataURL", {
+      const result = await source.getInstance("getDataURL", {
         type: "png",
         pixelRatio: 1,
       });
-      if (!active.current) return;
+      if (!active.current || source !== chart.current) return;
       if (typeof result !== "string" || !result.startsWith("data:image/png;base64,")) {
         throw new Error("ECharts did not return a PNG snapshot");
       }
@@ -76,7 +78,7 @@ export default function ImageChart(props) {
       snapshots.set(props, result);
       setUri(result);
     } catch (error) {
-      fail(error);
+      if (source === chart.current) fail(error);
     }
   }
 
@@ -90,9 +92,12 @@ export default function ImageChart(props) {
     );
   }
   if (!granted || uri === null) return null;
+  // A snapshot has no interactive listeners. Changing an event name must not
+  // replace the WebView while getDataURL is still in flight.
   return (
     <WebChart
       {...props}
+      eventActions={undefined}
       ref={chart}
       option={option}
       onRendered={capture}
