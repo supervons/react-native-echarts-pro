@@ -1,218 +1,202 @@
-/**
- * Injected javascript to the webview.
- * Setting echarts width and height.
- * Support dataZoom/legendselectchanged/click listener.
- */
 import { Platform, Dimensions } from "react-native";
-import getMapJSON from "./map/worldJson";
-import toString from "../../util/toString";
-const isiOS = Platform.OS === "ios";
-const displayScale =
-  Dimensions.get("window").scale / Dimensions.get("screen").scale;
+import { stringIfy } from "../../util/toString";
+import getMapData from "./map/getMapData";
 
+const displayScale = Dimensions.get("window").scale / Dimensions.get("screen").scale;
+let worldMapMessage;
+
+// Sent once per WebView, immediately before its first map option.
+export function getMapMessage(option, customMapData) {
+  const map = getMapData(option, customMapData);
+  if (!map) return null;
+  if (customMapData) return stringIfy({ type: "registerMap", map });
+  if (!worldMapMessage) {
+    worldMapMessage = JSON.stringify({ type: "registerMap", map });
+  }
+  return worldMapMessage;
+}
+
+// Keep changing chart data out of the bootstrap script. The listener must be
+// installed before RN receives "ready", even when the initial load is slow.
 export default function renderChart(props) {
-  const height = `${(props.height || 400) * displayScale}px`;
-  const width = props.width ? `${props.width * displayScale}px` : "auto";
-  const enableParseStringFunction = !!props.enableParseStringFunction;
-  return `
-    const eChartsContainer = document.getElementById('main')
-    eChartsContainer.style.height = "${height}";
-    eChartsContainer.style.width = "${width}";
-    eChartsContainer.style.background = "${props.backgroundColor}";
-    echarts.registerMap('world', ${JSON.stringify(
-      props.customMapData || getMapJSON(props?.option?.geo?.length)
-    )});
-    const myChart = echarts.init(eChartsContainer, '${
-      props.themeName
-    }',{ renderer: '${props.renderMode ? props.renderMode : "canvas"}' });
-    // The function created by "new Function" cannot access outer scope variables, 
-    // so declare "formatterVariable" as a global value when without "let", "const" or "var" defined.
-    ${enableParseStringFunction ? "" : "let "}formatterVariable = ${toString(
-    props.formatterVariable || ""
-  )};
-    // Configuration dynamic events.
-    for(let temp of ${JSON.stringify(props.eventArrays || "")}){
-      myChart.on(temp, (params)=>{
-        const clickParams = {
-          ...params,
-          type: temp
-        };
-        window.ReactNativeWebView.postMessage(JSON.stringify(clickParams));
+  const style = {
+    height: `${(props.height || 400) * displayScale}px`,
+    width: props.width ? `${props.width * displayScale}px` : "auto",
+    background: props.backgroundColor || "transparent",
+  };
+  const renderer = props.renderMode === "svg" ? "svg" : "canvas";
+  const formatter = stringIfy(props.formatterVariable || "");
+
+  return String.raw`
+  (function () {
+    const target = ${Platform.OS === "ios" ? "window" : "document"};
+    const parseStrings = ${!!props.enableParseStringFunction};
+    const snapshot = ${props.renderMode === "image"};
+    const renderEvent = snapshot ? "finished" : "rendered";
+    let myChart, formatterVariable, snapshotTimer;
+    let hasOption = false;
+    let waitingForRender = true;
+
+    function post(message) {
+      window.ReactNativeWebView.postMessage(JSON.stringify(message));
+    }
+
+    function reportError(error, message) {
+      post({
+        type: "error",
+        requestId: message && message.requestId,
+        functionName: message && message.functionName,
+        error: String((error && error.message) || error)
       });
     }
-    myChart.on('click', (params)=>{
-      const clickParams = {
-        componentType:params.componentType || "",
-        seriesType:params.seriesType || "",
-        seriesIndex:params.seriesIndex || 0,
-        seriesName:params.seriesName || "",
-        dataIndex:params.dataIndex || 0,
-        data:params.data || {},
-        dataType:params.dataType || "",
-        color:params.color || "",
-        name: params.name || "",
-        value: params.value || 0,
-        type: "click"
-      };
-      window.ReactNativeWebView.postMessage(JSON.stringify(clickParams));
-    });
-    myChart.on('dataZoom', (params)=>{
-        window.ReactNativeWebView.postMessage(JSON.stringify({type:params.type}));
-    });
-    myChart.on('legendselectchanged', (params)=>{
-        window.ReactNativeWebView.postMessage(JSON.stringify({type: params.type,name:params.name}));
-    });
-    // tooltip内部事件
-    window.tooltipEvent = function (params){
-        /**
-         * tooltip的formatter可自定义HTML字符串或DOM实例，而当前版本5.2.x只能监听showTip和hideTip事件
-         * 本方法为tooltip内部添加事件，可统一调用tooltipEvent函数，如内部有多个事件，可在params里自定义属性加以区分
-         * 如<div ontouchstart='tooltipEvent(${JSON.stringify({
-           name: "event1",
-           value: 1,
-         })})'></div>
-         * <div ontouchstart='tooltipEvent(${JSON.stringify({
-           name: "event2",
-           value: 2,
-         })})'></div>
-        */
-        window.ReactNativeWebView.postMessage(JSON.stringify({type:'tooltipEvent',params}));
-    }
-    /*
-    * Traversing and parsing the value of json object, if the value is a string, and starts with "function",
-    * then the value will be converted to function via "new Function" method.
-    * In the WebView environment to create function, the function won't be converted to bytecode for Hermes engine.
-    */
-    function parseStringFunction(obj) {
-      for (const key in obj) {
-        const value = obj[key];
-        // null is also object, so need to check value is not null.
-        const isValidObject = !!value && typeof value === 'object';
-        const isStringFunction = !!value && typeof value === 'string'
-          && value.startsWith('function');
-        const isStringArrowFunction = !!value && typeof value === 'string'
-          && /^\(.*?\).*?=>/.test(value);
-        if (isValidObject) {
-          parseStringFunction(value);
-        } else if (isStringFunction || isStringArrowFunction) {
-          let startArgs = value.indexOf('(') + 1;
-          let endArgs = value.indexOf(')');
-          let startBody = value.indexOf('{') + 1;
-          let endBody = value.lastIndexOf('}');
-          const args = value.substring(startArgs, endArgs);
-          // Simplify code by removing line breaks between codes
-          const body = value.substring(startBody, endBody).replace(/\\n/g, '');
-          obj[key] = new Function(args, body);
-        }
+
+    // Only tagged functions, or explicitly enabled formatter strings, are code.
+    function revive(key, value) {
+      if (typeof value !== "string") return value;
+      if (value.startsWith("_RnText_")) return value.slice(8);
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) {
+        return new Date(value);
       }
-    }
-    if (${enableParseStringFunction}) {
-      const option = ${toString(props.option)};
-      parseStringFunction(option);
-      myChart.setOption(option);
-    } else {
-      myChart.setOption(${toString(props.option)});
-    }
-    // 触发ECharts 中支持的图表行为
-    let dispatchAction = (action) => {
-      if(Array.isArray(action)){
-        action.forEach(i=>{
-          myChart.dispatchAction(i)
-        })
-      }else{
-        myChart.dispatchAction(action)
+      if (value.startsWith("_PxEgEr_/")) {
+        const end = value.lastIndexOf("/");
+        return new RegExp(value.slice(9, end), value.slice(end + 1));
       }
-    }
-    let parse = (params, date2obj) => {
-      let iso8061 = date2obj ? /^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2}(?:\\.\\d*)?)Z$/ : false;
-      return JSON.parse(params, function (key, value) {
-        var prefix;
-        if (typeof value != 'string') {
-          return value;
-        }
-        if (value.length < 8) {
-          return value;
-        }
-        prefix = value.substring(0, 8);
-        if (iso8061 && value.match(iso8061)) {
-          return new Date(value);
-        }
-        if (prefix === 'function') {
-          return eval('(' + value + ')');
-        }
-        if (prefix === '_PxEgEr_' || prefix === '_NuFrRa_') {
-          return eval(value.slice(8));
-        }
+      const tagged = value.startsWith("_NuFrRa_");
+      if (!tagged && !parseStrings) return value;
+      const source = tagged ? value.slice(8) : value.trim().replace(/;$/, "");
+      if (!tagged && !/^(?:async\s+)?(?:function\b\s*[\w$]*\s*\(|(?:\([\s\S]*?\)|[\w$]+)\s*=>)/.test(source)) {
         return value;
-      });
+      }
+      return new Function("formatterVariable", "myChart", "echarts", "tooltipEvent",
+        "return (" + source + "\n);"
+      )(formatterVariable, myChart, echarts, window.tooltipEvent);
     }
-    //判断是否是iOS
-    if(${isiOS}){
-      window.addEventListener("message", (event) => {
-        if (!event.isTrusted) {
-          // 非图表类点击则执行刷新数据操作
-          let option = parse(event.data, true);
-          if (${enableParseStringFunction}) {
-            parseStringFunction(option);
-          }
-          myChart.setOption(option, option.optionSetting);
-          // 触发ECharts 中支持的图表行为
-          if (option.type === "dispatchAction") {
-            dispatchAction(option.action);
-          }
-          // 获取实例进行操作
-          if (option.type === "getInstance") {
-            let result = null;
-            // 动态获取图表组件高度, componentType 为 legend/xAxis/yAxis 等
-            if (option.functionName === "getComponentInfo") {
-              const componentModel = myChart.getModel().getComponent(option.params.componentType);
-              const componentView = myChart.getViewOfComponentModel(componentModel);
-              result = componentView.group.getBoundingRect();
-            } else{
-              result = myChart[option.functionName](option.params);
+
+    function parse(json) {
+      // Avoid a JS callback on every data point in ordinary numeric series.
+      if (!parseStrings && !/_NuFrRa_|_PxEgEr_|_RnText_|"\d{4}-\d{2}-\d{2}T/.test(json)) {
+        return JSON.parse(json);
+      }
+      return JSON.parse(json, revive);
+    }
+
+    function readInstance(message) {
+      const { functionName, params, requestId } = message;
+      let value;
+      if (functionName === "getComponentInfo") {
+        const model = myChart.getModel().getComponent(params.componentType);
+        value = myChart.getViewOfComponentModel(model).group.getBoundingRect();
+      } else {
+        value = myChart[functionName](params);
+      }
+      post({ type: "getInstance", requestId, functionName, value });
+    }
+
+    function onRendered() {
+      // ZRender can flush a blank frame while the initial message is in flight.
+      if (!hasOption || !waitingForRender) return;
+      waitingForRender = false;
+      if (snapshotTimer) clearTimeout(snapshotTimer);
+      myChart.off(renderEvent, onRendered);
+      post({ type: "rendered" });
+    }
+
+    function onMessage(event) {
+      // Native WebView messages are dispatched as synthetic MessageEvents.
+      if (event.isTrusted || typeof event.data !== "string") return;
+      let message;
+      try {
+        message = parse(event.data);
+        switch (message.type) {
+          case "registerMap":
+            echarts.registerMap("world", message.map);
+            break;
+          case "setOption":
+            hasOption = true;
+            myChart.setOption(message.option, message.optionSetting);
+            // Some extensions animate indefinitely and never emit "finished".
+            if (snapshot && waitingForRender && !snapshotTimer) {
+              snapshotTimer = setTimeout(onRendered, 1000);
             }
-            window.ReactNativeWebView.postMessage(
-              JSON.stringify({
-                type: "getInstance",
-                functionName: option.functionName,
-                value: result
-              })
-            );
+            break;
+          case "dispatchAction": {
+            const actions = message.action;
+            if (Array.isArray(actions)) {
+              actions.forEach(action => myChart.dispatchAction(action));
+            } else {
+              myChart.dispatchAction(actions);
+            }
+            break;
           }
+          case "getInstance":
+            readInstance(message);
+            break;
+          case "dispose":
+            dispose();
+            break;
         }
-      });
-    } else {
-      // Android Listener
-      window.document.addEventListener('message', (event) =>{
-        let option = parse(event.data, true);
-        if (${enableParseStringFunction}) {
-          parseStringFunction(option);
-        }
-        myChart.setOption(option, option.optionSetting);
-        // 触发ECharts 中支持的图表行为
-        if(option.type === 'dispatchAction'){
-          dispatchAction(option.action)
-        }
-        // 获取实例进行操作
-        if(option.type === 'getInstance'){
-          let result = null;
-          // 动态获取图表组件高度, componentType 为 legend/xAxis/yAxis 等
-          if (option.functionName === "getComponentInfo") {
-            const componentModel = myChart.getModel().getComponent(option.params.componentType);
-            const componentView = myChart.getViewOfComponentModel(componentModel);
-            result = componentView.group.getBoundingRect();
-          } else{
-            result = myChart[option.functionName](option.params);
-          }
-          window.ReactNativeWebView.postMessage(
-            JSON.stringify({
-              type:'getInstance',
-              functionName:option.functionName,
-              value:result
-            })
-          );
-        }
-      });
+      } catch (error) {
+        reportError(error, message);
+      }
     }
+
+    function dispose() {
+      if (snapshotTimer) clearTimeout(snapshotTimer);
+      target.removeEventListener("message", onMessage);
+      window.removeEventListener("pagehide", dispose);
+      if (myChart) myChart.dispose();
+    }
+
+    try {
+      const container = document.getElementById("main");
+      Object.assign(container.style, ${JSON.stringify(style)});
+      myChart = echarts.init(container, ${JSON.stringify(props.themeName || null)}, {
+        renderer: "${renderer}"
+      });
+      window.tooltipEvent = params => post({ type: "tooltipEvent", params });
+      formatterVariable = parse(${JSON.stringify(formatter)});
+      if (parseStrings) window.formatterVariable = formatterVariable;
+
+      for (const type of ${JSON.stringify(props.eventArrays || [])}) {
+        myChart.on(type, params => {
+          if (!hasOption) return;
+          const details = { ...params, type };
+          if (details.event && details.event.target) {
+            // ZRender targets and the underlying DOM event contain cycles.
+            const { target, topTarget, event, ...pointer } = details.event;
+            details.event = pointer;
+          }
+          post({ type: "eventAction", params: details });
+        });
+      }
+      myChart.on("click", params => {
+        post({
+          type: "click",
+          componentType: params.componentType || "",
+          seriesType: params.seriesType || "",
+          seriesIndex: params.seriesIndex || 0,
+          seriesName: params.seriesName || "",
+          dataIndex: params.dataIndex || 0,
+          data: params.data || {},
+          dataType: params.dataType || "",
+          color: params.color || "",
+          name: params.name || "",
+          value: params.value || 0
+        });
+      });
+      myChart.on("datazoom", () => post({ type: "datazoom" }));
+      myChart.on("legendselectchanged", params => {
+        post({ type: "legendselectchanged", name: params.name });
+      });
+      myChart.on(renderEvent, onRendered);
+      target.addEventListener("message", onMessage);
+      window.addEventListener("pagehide", dispose);
+      post({ type: "ready" });
+    } catch (error) {
+      dispose();
+      reportError(error);
+    }
+  })();
+  true;
   `;
 }

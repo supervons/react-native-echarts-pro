@@ -1,9 +1,20 @@
-import shine from "./shine";
-import dark from "./dark";
-import infographic from "./infographic";
-import macarons from "./macarons";
-import roma from "./roma";
-import vintage from "./vintage";
+import createShine from "./shine";
+import createDark from "./dark";
+import createInfographic from "./infographic";
+import createMacarons from "./macarons";
+import createRoma from "./roma";
+import createVintage from "./vintage";
 
-// 主题文件拼接并导出
-export const Theme = shine + dark + infographic + macarons + roma + vintage;
+export const themes = {
+  dark: createDark(),
+  shine: createShine(),
+  macarons: createMacarons(),
+  roma: createRoma(),
+  vintage: createVintage(),
+  infographic: createInfographic(),
+};
+
+// Use identical theme definitions in the WebView and SVG previews.
+export const Theme = Object.keys(themes)
+  .map((name) => `echarts.registerTheme("${name}",${JSON.stringify(themes[name])});`)
+  .join("");

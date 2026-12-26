@@ -17,9 +17,58 @@
 
 ## 开始
 
-`$ npm install react-native-echarts-pro --save`
+```sh
+npm install react-native-echarts-pro react-native-webview react-native-svg echarts@^5.4.2
+```
 
 在你的RN项目中接入 `Apache ECharts` 非常简单，查看 [开始文档](https://supervons.github.io/react-native-echarts-pro-docs/zh-cn/docs/intro)。
+
+## 多图列表和静态预览
+
+| `renderMode` | WebView 创建时机 | 适用场景 |
+| --- | --- | --- |
+| `canvas`（默认）、`svg` | 挂载时 | 可交互图表 |
+| `svg-static` | 全程不创建 | 只读报表，使用 ECharts SSR 和 `react-native-svg` |
+| `svg-click-to-webview` | 首次点击时 | 先显示静态 SVG，点击后切换到交互图表 |
+| `svg-auto-to-webview` | 挂载时 | 用 SVG 覆盖加载过程，首次绘制后移除预览 |
+| `image` | PNG 缓存未命中时 | 临时创建 WebView 截图，完成后释放并显示 RN Image |
+
+列表里可用 `active` 控制可见项。`active={false}` 只保留布局高度，卸载图表并取消排队任务。再次激活时使用最新的 `option`，点击模式会回到预览状态。
+
+```jsx
+import React, { useRef, useState } from "react";
+import { FlatList } from "react-native";
+import RNEChartsPro from "react-native-echarts-pro";
+
+function Report({ charts }) {
+  const [visible, setVisible] = useState(new Set());
+  const onChange = useRef(({ viewableItems }) => {
+    setVisible(new Set(viewableItems.map(({ item }) => item.id)));
+  }).current;
+
+  return (
+    <FlatList
+      data={charts}
+      keyExtractor={(item) => String(item.id)}
+      extraData={visible}
+      onViewableItemsChanged={onChange}
+      renderItem={({ item }) => (
+        <RNEChartsPro
+          option={item.option}
+          height={220}
+          active={visible.has(item.id)}
+          renderMode="svg-click-to-webview"
+        />
+      )}
+    />
+  );
+}
+```
+
+- SVG 每帧最多生成一张新预览，单张复杂图仍会占用 JS 线程。预览支持 JS 函数和 ECharts 模板，不执行 WebView 扩展或字符串函数。依赖浏览器环境的图表可用 `image`。
+- PNG 同时最多有两个截图任务。截图等待 ECharts 的 `finished` 事件，持续动画等情况会在 1 秒后尝试截取当前画面。SVG 和 PNG 各自最多缓存 32 项，超出大小限制的结果仅显示。缓存按对象引用和尺寸区分，请复用未变化的 `option` 和配置对象，数据变化时传入新对象。
+- 交互模式可设 `updateInterval={100}` 合并 100ms 内的 `option` 属性更新，默认值为 0。首次就绪时只发送最新配置。需要局部更新时，给初始系列指定相同的 `id`，再调用 `ref.current?.setNewOption({ series: [{ id: "sales", data }] }, { lazyUpdate: true })`。命令按顺序执行，不会合并。
+- 只有交互 WebView 挂载时 `ref.current` 才可用。静态模式通过 `option` 更新。图表加载、绘制或截图失败可通过 `onChartError` 处理。`getInstance` 查询失败、图表卸载或超过 10 秒无响应时 Promise 会被拒绝。
 
 ## 详细文档
 [react-native-echarts-pro-docs](https://supervons.github.io/react-native-echarts-pro-docs/zh-cn/)

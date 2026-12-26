@@ -1,42 +1,19 @@
-export default function toString(obj) {
-  let result = JSON.stringify(obj, function (key, val) {
-    if (typeof val === "function") {
-      let newVal = `~--demo--~${val}~--demo--~`;
-      // Simplify code by removing line breaks between codes
-      newVal = newVal.replace(/\n/g, "");
-      /* When the function such as "formatter" injects into the renderChart.js and as a string,
-       * '\n' in the string variable of formatter function will be converted to '\\n',
-       * this replace function will replace it back to '\n' for line feed.
-       */
-      newVal = newVal.replace(/\\n/g, "\n");
-      return newVal;
-    }
-    return val;
-  });
-
-  do {
-    result = result
-      .replace('"~--demo--~', "")
-      .replace('~--demo--~"', "");
-  } while (result.indexOf("~--demo--~") >= 0);
-  // 添加此行把unicode转为中文（否则formatter函数中含有中文在release版本中显示不出来）
-  result = unescape(result.replace(/\\u/g, "%u"));
-  return result;
-}
+// Serialize functions explicitly so ordinary strings beginning with "function"
+// stay data unless the caller opted into parsing string functions.
 export function stringIfy(obj) {
-  return JSON.stringify(obj, function (key, value) {
-    let fnBody;
-    if (value instanceof Function || typeof value == "function") {
-      fnBody = value.toString();
-      if (fnBody.length < 8 || fnBody.substring(0, 8) !== "function") {
-        //this is ES6 Arrow Function
-        return "_NuFrRa_" + fnBody;
-      }
-      return fnBody;
+  return JSON.stringify(obj, (key, value) => {
+    if (typeof value === "string" && /^_(?:NuFrRa|PxEgEr|RnText)_/.test(value)) {
+      return "_RnText_" + value;
     }
-    if (value instanceof RegExp) {
-      return "_PxEgEr_" + value;
+    if (typeof value === "function") {
+      // Expand object method shorthand without changing async arrows.
+      const source = value.toString().replace(
+        /^(async\s+)?(?!function\b|async\b)([\w$]+\s*\()/,
+        "$1function $2"
+      );
+      return "_NuFrRa_" + source;
     }
+    if (value instanceof RegExp) return "_PxEgEr_" + value;
     return value;
   });
 }
